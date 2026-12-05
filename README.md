@@ -39,7 +39,8 @@ R_old / R_new 共用：虚拟 MAC 02:00:00:00:00:01，虚拟 IP 192.168.10.1
 | `app/dashboard.py` | 无外部依赖的内置控制台页面（参数表单 + 四个场景预设 + 实时事件/探测/MAC 表） |
 | `app/static/swagger/` | 本地化的 Swagger UI 资源（离线 `/docs` 可用） |
 | `scripts/selftest.py` | 验收自测：4 个场景、52 条断言，支持 HTTP 与 `--inprocess` 两种模式 |
-| `scripts/run_selftest.sh` | Docker Compose 一键起服务并在容器内跑自测；无 Docker 时回退到 HTTP 自测 |
+| `scripts/selftest_cancel.py` | 取消/收尾专项自测：创建即取消、老化前取消重复查询、重复取消幂等、正常换机冻结（HTTP / `--inprocess`） |
+| `scripts/run_selftest.sh` | Docker Compose 一键起服务并在容器内跑两套自测；无 Docker 时回退到 HTTP 自测 |
 | `Dockerfile` / `docker-compose.yml` | 容器化启动（`python:3.12-slim` + 固定依赖版本） |
 
 ### 1.2 交换机行为（严格按题意）
@@ -80,6 +81,27 @@ R_old / R_new 共用：虚拟 MAC 02:00:00:00:00:01，虚拟 IP 192.168.10.1
 - 所有时间戳都是相对演练启动 `t0` 的真实 monotonic 秒；调度用绝对目标时刻唤醒，避免漂移累积。
   本机 UDP 往返为亚毫秒级（事件中 RTT 约 0.3–0.7 ms），因此实测恢复时长主要由
   “GARP 间隔 / 探测网格 / 老化时间”这些配置节奏决定。
+
+### 1.3.1 取消与收尾语义（本轮修复重点）
+
+取消走**协作式事件**而不是直接 `task.cancel()`：`POST /api/drills/{id}/cancel` 仅置位一个
+`asyncio.Event`，由引擎主循环在正常上下文里走统一的 `_finalize()` 收尾，因此无论取消落在
+**建网期间、基线通告前、运行中还是收尾中**，都能进入确定终态，不会留下 `running` 或孤儿任务。
+
+受理取消后，收尾顺序固定为：
+
+1. **立即停止新的探测、切换、通告**：取消并回收 aging-reaper / switch-schedule / probe-schedule
+   三个定时任务；所有时间线等待都可被取消事件提前唤醒，**无需等待原定的下次发包或老化时刻**；
+2. **有限在途帧收包宽限** `CANCEL_DRAIN_GRACE_S=0.2s`：已在本机 UDP 管道中的在途帧可被处理后再定稿
+   （数据面回调在 `_closing` 后也会直接返回，相当于可立即截止，二者都不再接受新动作）；
+3. **关闭本轮全部 6 个 UDP 端点**，数据面随之静默；
+4. **定稿并冻结快照**：写 `cancelled`/`completed`/`failed` 终态与 `finished_at`，并生成
+   `DrillResult` 快照缓存；此后 `GET` 直接返回同一对象。
+
+冻结保证：终态后 **MAC 表年龄（`age_s` 锚定到截止时刻）、实收应答、事件流、各计数器**都固定在
+本轮截止点，重复查询不再变化；终态后**不会再产生 `mac_aged` 等任何事件**。取消接口幂等：
+首次受理返回 `accepted=true`，对已受理/已终态演练的重复取消返回 `accepted=false` 且不改定稿结果；
+原 `drill_id` / `cancel_requested` / `status` 字段保留，`accepted` 为纯新增字段。
 
 ### 1.4 从 `/docs` 设置参数
 
@@ -167,6 +189,18 @@ python3 scripts/selftest.py --scenario aging     # 只跑场景③
 
 **最终一次结果：4 场景 / 52 条断言，通过 52，失败 0，退出码 0。**
 
+取消/收尾专项 `scripts/selftest_cancel.py`（原始输出见
+[`docs/selftest-cancel-output.txt`](docs/selftest-cancel-output.txt)）**24 条断言全部通过**，覆盖：
+
+- **创建后立即取消**（10 轮，含建网窗口）：全部进入 `cancelled`，无一轮卡在 `running`，
+  取消接口在数毫秒内即返回终态；进程内 20 轮额外核对“无残留 UDP 端点 / 定时任务”；
+- **老化前取消后重复查询**：事件总数、MAC 年龄（`age_s`）、实收应答全部冻结在截止点，
+  即使跨过原定 `aging_s` 也不再产生 `mac_aged` 事件；
+- **终态后重复取消**：首次 `accepted=true`，其后 `accepted=false` 且定稿结果字节级不变（幂等）；
+- **正常换机不取消**：照常 `completed` 并恢复，完成后 `age_s` 不随查询增长、事件流冻结；
+- 另经 `/proc/net/udp` 实测：运行中恰有 6 个演练 UDP socket，取消定稿与正常完成后均回到基线 0，
+  无 socket 泄漏；服务日志无 traceback/error。
+
 | 场景 | 关键配置 | 实测恢复时长 | 恢复探测 | GARP 实发/到达/丢失 | 恢复前丢失探测 | 结论 |
 | --- | --- | --- | --- | --- | --- | --- |
 | ① 正常换机 | switch=2.0s，aging=6s，cap=3，间隔0.5s，不丢首份 | **0.301 s** | `#6`（2.30s，切换后首个探测点） | 3 / 3 / 0 | 0 | ✅ 首份 GARP@2.0s 即把 VMAC 迁到 P2，`#6` 经 `forward:p2_new` 应答 |
@@ -220,10 +254,12 @@ python3 scripts/selftest.py --scenario aging     # 只跑场景③
 │   └── static/swagger/        # 本地化 Swagger UI 资源
 ├── scripts/
 │   ├── selftest.py            # 4 场景 52 断言（HTTP / --inprocess）
-│   └── run_selftest.sh        # Compose 一键自测
+│   ├── selftest_cancel.py     # 取消/收尾专项 24 断言（HTTP / --inprocess）
+│   └── run_selftest.sh        # Compose 一键自测（依次跑两套自测）
 └── docs/
-    ├── selftest-http-output.txt   # 最终一次 HTTP 自测完整原始输出（52/52）
-    └── sample-aging-result.json   # 场景③完整结构化结果样本
+    ├── selftest-http-output.txt     # 最终一次 HTTP 自测完整原始输出（52/52）
+    ├── selftest-cancel-output.txt   # 取消/收尾专项 HTTP 自测原始输出（24/24）
+    └── sample-aging-result.json     # 场景③完整结构化结果样本
 ```
 
 主要接口：
@@ -235,7 +271,9 @@ python3 scripts/selftest.py --scenario aging     # 只跑场景③
 - `POST /api/drills` — 创建并后台运行演练（201，返回 `drill_id`）；
 - `GET /api/drills` — 实例列表；
 - `GET /api/drills/{id}` — 完整 `DrillResult`：恢复指标、计数、`mac_table`、`events`、`probes`；
-- `POST /api/drills/{id}/cancel` — 取消运行中的演练。
+- `POST /api/drills/{id}/cancel` — 取消演练（幂等）。返回保留 `drill_id`/`cancel_requested`/`status`，
+  新增 `accepted`：首次受理为 `true`，对已受理或已终态（completed/cancelled/failed）演练的重复
+  取消为 `false` 且不改动定稿结果；未知 ID 仍返回 `404`。
 
 `DrillResult` 关键字段：`recovered`、`message`、`recovery_seconds_from_switch`、
 `recovery_seconds_from_first_probe`、`recovery_probe_seq`、`first_reply_at_s`、
@@ -248,9 +286,10 @@ python3 scripts/selftest.py --scenario aging     # 只跑场景③
 ## 5. 待补项与已知边界
 
 1. **Docker Compose 未在本沙箱实跑**：环境无 Docker、无 root、user namespace 被禁。
-   已用相同 uvicorn 命令与相同依赖版本完成等价实跑验证；待有 Docker 的环境执行
-   `docker compose up --build` 与 `./scripts/run_selftest.sh` 做最终容器内验收
-   （脚本已会在容器内调用 `scripts/selftest.py`）。
+   已用与 `Dockerfile` 的 `CMD` 完全相同的 uvicorn 命令、相同固定依赖版本完成等价实跑验证
+   （含 52 条原断言 + 24 条取消专项断言 + UDP socket 泄漏核对）；`docker-compose.yml` 与
+   `Dockerfile` 已做 YAML/指令语法核对，新自测脚本位于会被 COPY 进镜像的 `scripts/` 下。
+   待有 Docker 的环境执行 `docker compose up --build` 与 `./scripts/run_selftest.sh` 做最终容器内验收。
 2. **模型是逻辑仿真而非真实网络**：帧经本机 UDP 隧道传递，无真实网卡/线缆、无链路时延抖动、
    无重复/乱序/随机丢包；目前只确定性模拟“首份 GARP 丢失”一种丢包。RTT 亚毫秒不代表现网。
    可扩展 `frame_delay_ms`、随机丢包/乱序与多链路拓扑。
@@ -263,9 +302,10 @@ python3 scripts/selftest.py --scenario aging     # 只跑场景③
    但注册表与任务仍在同一事件循环内。
 6. **浏览器渲染未人工点击验证**：Swagger UI 资源已本地化且 JS 通过语法解析、资源路由返回 200，
    但未在真实浏览器中执行渲染；建议首次在目标环境打开 `/docs` 与 `/` 做一次人工确认。
-7. **测试资产**：当前验收以 `scripts/selftest.py` 的端到端断言为准（已是可重复的回归脚本），
-   尚未补充 `pytest` 单元测试与 CI 工作流；后续可把 `--inprocess` 接入 CI 并增加
-   帧校验和、老化边界等纯单元用例。
+7. **测试资产**：当前验收以 `scripts/selftest.py`（52 条）与 `scripts/selftest_cancel.py`
+   （24 条）两套可重复端到端回归脚本为准，均支持 HTTP 与 `--inprocess`；尚未补充 `pytest`
+   单元测试与 CI 工作流。后续可把 `--inprocess` 接入 CI，并增加帧校验和、老化边界、
+   取消时序竞争等纯单元用例（取消的时序竞争目前由脚本里的多轮/并行压力覆盖）。
 
 ---
 
@@ -274,13 +314,20 @@ python3 scripts/selftest.py --scenario aging     # 只跑场景③
 ```bash
 # 有 Docker：
 docker compose up --build -d
-./scripts/run_selftest.sh          # 期望末尾：汇总 52 条断言全部通过，自测结果 ✅
+./scripts/run_selftest.sh          # 期望：52/52 原断言 + 24/24 取消专项，全部 ✅
 
 # 无 Docker（本仓库已验证）：
 pip install -r requirements.txt
 python3 -m uvicorn app.main:app --host 127.0.0.1 --port 8000 &
-python3 scripts/selftest.py        # 期望：4 场景 52/52 PASS
+python3 scripts/selftest.py                 # 期望：4 场景 52/52 PASS
+python3 scripts/selftest_cancel.py          # 期望：取消专项 24/24 PASS
+# 也可不启服务，进程内直接跑引擎：
+python3 scripts/selftest_cancel.py --inprocess
 ```
+
+取消流程的 `/docs` 手工核对：先 `POST /api/drills` 复制返回的 `drill_id`，再
+`POST /api/drills/{id}/cancel`，随后多次 `GET /api/drills/{id}` 比对 `mac_table[].age_s`、
+`events` 与各计数器——终态后每次结果应完全一致；对同一 ID 再调一次 cancel，应得 `accepted=false`。
 
 人工演示建议顺序：根页面预设 ① → 观察 `mac_moved` 与 0.3s 恢复；预设 ② → 观察
 `garp_lost_before_switch`、#6 丢失与 0.7s 恢复；预设 ③ → 观察 `mac_aged → flood_unknown →

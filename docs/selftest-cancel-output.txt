@@ -1,0 +1,37 @@
+==============================================================================
+虚拟网关换机断时长演练 · 取消/收尾专项自测
+模式: HTTP http://127.0.0.1:8000
+==============================================================================
+
+== 场景① 刚创建就取消（10 轮，覆盖建网窗口）==
+== 场景② 老化前取消后重复查询，结果冻结 ==
+== 场景③ 终态后重复取消，幂等且不改结果 ==
+== 场景④ 正常换机演练照常完成且结果冻结 ==
+  [PASS] 服务可达 /health
+  [PASS] 轮0 立即取消后进入 cancelled（响应 status=cancelled）
+  [PASS] 轮1 立即取消后进入 cancelled（响应 status=cancelled）
+  [PASS] 轮2 立即取消后进入 cancelled（响应 status=cancelled）
+  [PASS] 轮3 立即取消后进入 cancelled（响应 status=cancelled）
+  [PASS] 轮4 立即取消后进入 cancelled（响应 status=cancelled）
+  [PASS] 轮5 立即取消后进入 cancelled（响应 status=cancelled）
+  [PASS] 轮6 立即取消后进入 cancelled（响应 status=cancelled）
+  [PASS] 轮7 立即取消后进入 cancelled（响应 status=cancelled）
+  [PASS] 轮8 立即取消后进入 cancelled（响应 status=cancelled）
+  [PASS] 轮9 立即取消后进入 cancelled（响应 status=cancelled）
+  [PASS] 无任何一轮卡在 running
+  [PASS] 取消后进入 cancelled
+  [PASS] 首次取消 accepted=true
+  [PASS] 取消后事件总数不再增长
+  [PASS] MAC 年龄冻结在截止点（不随查询增长）
+  [PASS] 取消后无新增 mac_aged / 其它事件
+  [PASS] 重复取消 accepted=false
+  [PASS] 保留 cancel_requested/status 原字段
+  [PASS] 重复取消不改动已定稿结果
+  [PASS] 正常演练完成 status=completed
+  [PASS] 原接口字段全部保留
+  [PASS] 完成后 age_s 不随查询增长
+  [PASS] 完成后事件流冻结
+
+==============================================================================
+汇总: 断言 24 条，通过 24 条，失败 0 条
+自测结果: ✅ 全部通过

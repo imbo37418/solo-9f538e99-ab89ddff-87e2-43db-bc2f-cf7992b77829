@@ -132,6 +132,10 @@ class ProbeRecord:
 class DrillEngine:
     """一次演练实例的完整状态与时间线。"""
 
+    # 取消受理后，给已在 UDP 管道中的在途帧的有限收包宽限（秒）；
+    # 本机回环往返为亚毫秒级，0.2s 足够在途应答落地，且无需等待原定发包/老化时刻。
+    CANCEL_DRAIN_GRACE_S = 0.2
+
     def __init__(self, cfg: DrillConfig, drill_id: Optional[str] = None) -> None:
         self.cfg = cfg
         self.drill_id = drill_id or uuid.uuid4().hex[:12]
@@ -144,6 +148,14 @@ class DrillEngine:
         self.finished_at: Optional[str] = None
         self.finish_mono: Optional[float] = None
         self.run_task: Optional[asyncio.Task] = None
+
+        # 取消/终态协调：用 Event 唤醒主循环做“正常收尾”，而非直接 cancel 任务，
+        # 从而保证建网期/任意时刻取消都能走到统一的定稿路径，且不产生孤儿定时任务。
+        self._cancel_event = asyncio.Event()
+        self._finalizing = False
+
+        # 终态后冻结的结果快照（MAC 年龄、探测、事件等都固定在本轮截止点）
+        self._result_snapshot: Optional[DrillResult] = None
 
         # 事件流水（供 GET 结果与控制台展示）
         self.events: list[dict[str, Any]] = []
@@ -200,48 +212,70 @@ class DrillEngine:
             del self.events[: len(self.events) - 3000]
         return entry
 
-    async def sleep_until_rel(self, target_t: float) -> None:
-        """睡到 t0 之后 target_t 秒的绝对时刻（避免任务调度漂移累积）。"""
-        delay = self.t0_mono + target_t - time.monotonic()
-        if delay > 0:
-            await asyncio.sleep(delay)
+    async def _sleep_cancellable(self, delay: float) -> None:
+        """可被取消事件提前唤醒的睡眠；取消受理后立即返回（无需等原定时长）。"""
+        if delay <= 0:
+            return
+        try:
+            await asyncio.wait_for(self._cancel_event.wait(), timeout=delay)
+        except asyncio.TimeoutError:
+            pass
+
+    @property
+    def _stop_requested(self) -> bool:
+        return self._closing or self._cancel_event.is_set()
 
     # ------------------------------------------------------------------ #
     # 生命周期
     # ------------------------------------------------------------------ #
     async def run(self) -> None:
+        cancelled = False
         try:
             await self._setup_network()
-            self._emit_started()
+            if self._stop_requested:
+                # 建网期间（端点逐个绑定）收到取消：不发基线通告、不起定时任务，直接收尾
+                cancelled = True
+            else:
+                self._emit_started()
 
-            # t≈0：旧机先发一份基线无偿 ARP，让交换机通过“实收源 MAC”
-            # 真实地学到 VMAC -> P1（而不是直接写死表项）。
-            await asyncio.sleep(0.02)
-            self._emit_baseline_garp()
+                # t≈0：旧机先发一份基线无偿 ARP，让交换机通过“实收源 MAC”
+                # 真实地学到 VMAC -> P1（而不是直接写死表项）。
+                await self._sleep_cancellable(0.02)
+                if self._stop_requested:
+                    cancelled = True
+                else:
+                    self._emit_baseline_garp()
 
-            self._tasks = [
-                asyncio.create_task(self._aging_reaper(), name="aging-reaper"),
-                asyncio.create_task(self._switch_schedule(), name="switch-schedule"),
-                asyncio.create_task(self._probe_schedule(), name="probe-schedule"),
-            ]
+                    self._tasks = [
+                        asyncio.create_task(self._aging_reaper(), name="aging-reaper"),
+                        asyncio.create_task(self._switch_schedule(), name="switch-schedule"),
+                        asyncio.create_task(self._probe_schedule(), name="probe-schedule"),
+                    ]
 
-            # 演练窗口 = 探测停止时刻 + 1 秒收包宽限
-            end_s = self.cfg.probe_stop_s + 1.0
-            await self.sleep_until_rel(end_s)
-            await self._finish()
+                    # 正常窗口 = 探测停止时刻 + 1 秒收包宽限；取消事件可提前打断该等待
+                    end_s = self.cfg.probe_stop_s + 1.0
+                    try:
+                        await asyncio.wait_for(
+                            self._cancel_event.wait(),
+                            timeout=max(0.0, self.t0_mono + end_s - time.monotonic()),
+                        )
+                        # 被取消事件唤醒：本轮提前截止
+                        cancelled = True
+                    except asyncio.TimeoutError:
+                        # 正常演练窗口结束
+                        cancelled = False
         except asyncio.CancelledError:
-            await self._cleanup()
-            self.status = "cancelled"
-            self.finished_at = datetime.now(timezone.utc).isoformat()
-            self.finish_mono = time.monotonic()
-            self.log("drill_cancelled", level="warning")
-            raise
+            # 兜底：即便 run 协程本身被外部 cancel（正常路径不会），也要确保定稿；
+            # 吞掉重抛，保证下面的统一收尾一定执行，不会留下 running 状态或孤儿端点
+            cancelled = True
+            self._cancel_event.set()
         except Exception as exc:  # 引擎异常要在结果里可见，而不是让任务静默死掉
-            self.status = "failed"
-            self.finished_at = datetime.now(timezone.utc).isoformat()
-            self.finish_mono = time.monotonic()
-            self.log("engine_error", level="error", error_type=type(exc).__name__, error=str(exc))
-            await self._cleanup()
+            self.log("engine_error", level="error",
+                     error_type=type(exc).__name__, error=str(exc))
+            await self._finalize(terminal_status="failed")
+            return
+
+        await self._finalize(terminal_status="cancelled" if cancelled else "completed")
 
     async def _setup_network(self) -> None:
         loop = asyncio.get_running_loop()
@@ -255,6 +289,9 @@ class DrillEngine:
         }
 
         for ep in [self.host_ep, self.old_ep, self.new_ep, *self.sw_ports.values()]:
+            # 建网期间取消也要结束：已绑定的端点在 _finalize/_cleanup 中统一关闭
+            if self._stop_requested:
+                return
             await ep.start(loop)
             ep.on_error = lambda exc, name=ep.name: self.log(
                 "udp_endpoint_error", level="warning", endpoint=name, error=str(exc)
@@ -280,27 +317,67 @@ class DrillEngine:
             transport="本机 UDP 数据报承载完整 Ethernet II 帧字节；每个端口为独立临时 UDP 端点",
         )
 
-    async def _finish(self) -> None:
-        if self.status != "running":
+    async def _finalize(self, terminal_status: str = "completed") -> None:
+        """统一收尾：停止所有定时任务 → 可选在途帧收包宽限 → 关闭全部 UDP 端点 → 定稿。
+
+        ``terminal_status`` 取 ``completed`` / ``cancelled`` / ``failed``。
+
+        * 取消受理后立即停止新的探测/切换/通告（先停时间线任务）；
+        * 取消时给一个有限的收包宽限，让已在 UDP 管道中的在途帧被处理后再定稿，
+          无需等待原定的下次发包或老化时刻；正常完成则宽限已包含在演练窗口内；
+        * 进入终态时所有定时任务与 UDP 端点都已清理，结果随后冻结为快照。
+        """
+        if self._finalizing or self.status not in ("running",):
             return
+        self._finalizing = True
         self._closing = True
-        for task in self._tasks:
-            task.cancel()
-        if self._tasks:
-            await asyncio.gather(*self._tasks, return_exceptions=True)
+        self._cancel_event.set()
+        cancelled = terminal_status == "cancelled"
+
+        # 1) 立即停止新的探测、切换与通告：取消并回收全部时间线定时任务
+        await self._stop_timeline_tasks()
+
+        # 2) 取消路径下的有限在途帧收包宽限（正常/失败路径无需额外等待）
+        if cancelled:
+            await self._sleep_cancellable(self.CANCEL_DRAIN_GRACE_S)
+            # 宽限期间不应再起定时任务；再回收一次以防有残留
+            await self._stop_timeline_tasks()
+
+        # 3) 关闭本轮所有 UDP 端点（数据面随之静默，回调不再到达）
         await self._cleanup()
 
-        self.status = "completed"
-        self.finished_at = datetime.now(timezone.utc).isoformat()
+        # 4) 定稿：写终态、固化截止时刻并生成冻结快照
         self.finish_mono = time.monotonic()
-        summary = self._counters()
-        self.log(
-            "drill_completed",
-            recovered=self.recovered,
-            recovery_seconds_from_switch=self._recovery_seconds(),
-            **summary,
-            message=self._build_message(),
-        )
+        self.finished_at = datetime.now(timezone.utc).isoformat()
+        self.status = terminal_status
+        if terminal_status == "cancelled":
+            self.log(
+                "drill_cancelled",
+                level="warning",
+                drain_grace_s=self.CANCEL_DRAIN_GRACE_S,
+                note="取消已受理：停止新探测/切换/通告，在途帧经有限宽限后定稿",
+            )
+        elif terminal_status == "completed":
+            summary = self._counters()
+            self.log(
+                "drill_completed",
+                recovered=self.recovered,
+                recovery_seconds_from_switch=self._recovery_seconds(),
+                **summary,
+                message=self._build_message(),
+            )
+        # failed 路径的 engine_error 事件已在 run() 中记录
+
+        # 5) 生成结果快照：此后 MAC 年龄/应答/事件都固定在本轮截止点
+        self._result_snapshot = self._build_result()
+
+    async def _stop_timeline_tasks(self) -> None:
+        if not self._tasks:
+            return
+        for task in self._tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*self._tasks, return_exceptions=True)
 
     async def _cleanup(self) -> None:
         self._closing = True
@@ -308,10 +385,17 @@ class DrillEngine:
             ep.close()
         self._endpoints.clear()
 
-    def request_cancel(self) -> None:
-        """供 API 取消：取消主 run 任务，run 内捕获 CancelledError 并清理。"""
-        if self.run_task is not None and not self.run_task.done():
-            self.run_task.cancel()
+    def request_cancel(self) -> bool:
+        """受理取消请求（幂等）。
+
+        仅设置取消事件，由 run 协程在正常（非 CancelledError）上下文里统一收尾；
+        已进入终态或已受理过取消时返回 False，重复取消不会改动已定稿结果。
+        返回 True 表示这是首次受理的取消请求。
+        """
+        if self.status != "running" or self._finalizing or self._cancel_event.is_set():
+            return False
+        self._cancel_event.set()
+        return True
 
     # ------------------------------------------------------------------ #
     # 发送路径
@@ -343,6 +427,8 @@ class DrillEngine:
         实发计数在“调用发送”时立即 +1 —— 即使随后被模拟链路丢弃，
         也按题意计入实发数并占用额度。
         """
+        if self._stop_requested:
+            return
         self.garp_sent += 1
         frame = F.build_garp_frame(VIRTUAL_MAC, VIRTUAL_IP)
         self.log(
@@ -376,12 +462,20 @@ class DrillEngine:
     # ------------------------------------------------------------------ #
     async def _probe_schedule(self) -> None:
         k = 0
-        while not self._closing:
+        while not self._stop_requested:
             send_t = self.cfg.probe_start_s + k * self.cfg.probe_interval_s
             if send_t > self.cfg.probe_stop_s + 1e-9:
                 break
-            await self.sleep_until_rel(send_t)
-            if self._closing:
+            # 等待下一个探测网格点；取消可提前唤醒，无需等原定下次发包时刻
+            try:
+                await asyncio.wait_for(
+                    self._cancel_event.wait(),
+                    timeout=max(0.0, self.t0_mono + send_t - time.monotonic()),
+                )
+                return  # 取消已受理：停止新探测
+            except asyncio.TimeoutError:
+                pass
+            if self._stop_requested:
                 return
 
             self._next_seq += 1
@@ -417,8 +511,16 @@ class DrillEngine:
             k += 1
 
     async def _switch_schedule(self) -> None:
-        await self.sleep_until_rel(self.cfg.switch_at_s)
-        if self._closing:
+        # 等待切换时刻；取消可提前唤醒，无需等原定切换时刻
+        try:
+            await asyncio.wait_for(
+                self._cancel_event.wait(),
+                timeout=max(0.0, self.t0_mono + self.cfg.switch_at_s - time.monotonic()),
+            )
+            return  # 取消已受理：不执行切换
+        except asyncio.TimeoutError:
+            pass
+        if self._stop_requested:
             return
 
         # ---- 切换动作：旧机静默、新机接管；记录实际切换时刻 ----
@@ -438,22 +540,26 @@ class DrillEngine:
 
         # ---- 新机在额度内补发无偿 ARP：offset 之后按 interval 排列 ----
         for index in range(1, self.cfg.garp_max + 1):
-            if self._closing:
+            if self._stop_requested:
                 return
             if index == 1:
                 if self.cfg.garp_start_offset_s > 0:
-                    await asyncio.sleep(self.cfg.garp_start_offset_s)
+                    await self._sleep_cancellable(self.cfg.garp_start_offset_s)
             else:
-                await asyncio.sleep(self.cfg.garp_interval_s)
-            if self._closing:
+                await self._sleep_cancellable(self.cfg.garp_interval_s)
+            if self._stop_requested:
                 return
             self._send_new_garp(index)
 
     async def _aging_reaper(self) -> None:
         # 扫描粒度取老化时间的 1/20，并限制在 20ms~200ms，保证秒级配置下事件及时
         interval = max(0.02, min(0.2, self.cfg.aging_s / 20.0))
-        while not self._closing:
-            await asyncio.sleep(interval)
+        while not self._stop_requested:
+            # 可被取消提前唤醒；唤醒后先在循环条件处检查，再决定是否扫描，
+            # 保证取消受理后绝不再产生 mac_aged 事件
+            await self._sleep_cancellable(interval)
+            if self._stop_requested:
+                return
             now_mono = time.monotonic()
             for mac, entry in list(self.mac_table.items()):
                 age = now_mono - entry.last_seen_mono
@@ -474,6 +580,9 @@ class DrillEngine:
     # 交换机收帧处理（核心学习/转发逻辑）
     # ------------------------------------------------------------------ #
     def _on_switch_datagram(self, ingress: str, data: bytes) -> None:
+        if self._closing:
+            # 收尾后数据面静默：不再学习/老化/转发，保证结果固定在截止点
+            return
         try:
             frame = F.parse_ethernet(data)
         except ValueError as exc:
@@ -643,6 +752,8 @@ class DrillEngine:
     # 主机收帧：应答匹配与恢复判定
     # ------------------------------------------------------------------ #
     def _on_host_datagram(self, data: bytes, addr: tuple[str, int]) -> None:
+        if self._closing:
+            return
         try:
             frame = F.parse_ethernet(data)
         except ValueError:
@@ -737,6 +848,8 @@ class DrillEngine:
         self._router_handle("new", self.new_ep, P_NEW, data)  # type: ignore[arg-type]
 
     def _router_handle(self, role: str, ep: UdpEndpoint, sw_port: str, data: bytes) -> None:
+        if self._closing:
+            return
         try:
             frame = F.parse_ethernet(data)
         except ValueError:
@@ -824,6 +937,13 @@ class DrillEngine:
         return "尚未恢复：演练窗口结束前，未收到任何切换后探测的匹配应答。"
 
     def to_result(self) -> DrillResult:
+        # 终态后返回定稿快照：MAC 年龄、实收应答、事件均固定在本轮截止点，
+        # 重复查询/重复取消都不会再改动结果
+        if self._result_snapshot is not None:
+            return self._result_snapshot
+        return self._build_result()
+
+    def _build_result(self) -> DrillResult:
         counters = self._counters()
         if self.recovered:
             lost_before = self.lost_before_recovery
@@ -831,12 +951,14 @@ class DrillEngine:
             # 未恢复时，切换后所有未应答探测都属于“此前丢失”的口径
             lost_before = counters["probes_unanswered_after_switch"]
 
+        # 年龄计算锚点：已截止则固定在截止时刻，避免随查询墙钟继续增长
+        anchor_mono = self.finish_mono if self.finish_mono is not None else time.monotonic()
         mac_out = [
             MacEntryOut(
                 mac=F.mac_str(mac),
                 port_id=entry.port,
                 port_label=PORT_LABEL[entry.port],
-                age_s=round(time.monotonic() - entry.last_seen_mono, 4),
+                age_s=round(anchor_mono - entry.last_seen_mono, 4),
                 learn_count=entry.learn_count,
             )
             for mac, entry in sorted(

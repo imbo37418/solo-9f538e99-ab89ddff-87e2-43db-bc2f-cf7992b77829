@@ -164,5 +164,20 @@ async def cancel_drill(drill_id: str) -> dict[str, object]:
     engine = DRILLS.get(drill_id)
     if engine is None:
         raise HTTPException(status_code=404, detail=f"未知演练 ID: {drill_id}")
-    engine.request_cancel()
-    return {"drill_id": drill_id, "cancel_requested": True, "status": engine.status}
+    # 幂等：首次受理返回 accepted=true；已取消/已终态的重复取消返回 false，且不改动定稿结果
+    accepted = engine.request_cancel()
+    # 给收尾一个很短的等待，使“创建后立即取消”也能尽快在响应/下次查询呈现终态
+    if engine.run_task is not None and not engine.run_task.done():
+        try:
+            await asyncio.wait_for(asyncio.shield(engine.run_task), timeout=2.0)
+        except asyncio.TimeoutError:
+            pass
+        except Exception:
+            # 引擎内部已记录 engine_error；这里只负责返回当前状态
+            pass
+    return {
+        "drill_id": drill_id,
+        "cancel_requested": True,
+        "accepted": accepted,
+        "status": engine.status,
+    }

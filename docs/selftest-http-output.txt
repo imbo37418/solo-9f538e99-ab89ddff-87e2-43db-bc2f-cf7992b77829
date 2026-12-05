@@ -9,8 +9,8 @@
 
 == 场景① 正常换机（首份 GARP 正常到达） ==
   配置: {"probe_start_s": 0.3, "probe_interval_s": 0.4, "probe_stop_s": 5.6, "switch_at_s": 2.0, "aging_s": 6.0, "garp_max": 3, "garp_interval_s": 0.5, "garp_start_offset_s": 0.0, "lose_first_garp": false}
-  已创建 drill_id=0dc1a9e19918，等待演练结束（约 6.6s）...
-  结束 status=completed 墙钟=6.8s 恢复=True 恢复耗时=0.301s
+  已创建 drill_id=1c30a5e5c9a6，等待演练结束（约 6.6s）...
+  结束 status=completed 墙钟=6.8s 恢复=True 恢复耗时=0.2997s
   [PASS] 演练正常结束
   [PASS] 无引擎异常事件
   [PASS] 结果回显配置一致
@@ -28,8 +28,8 @@
 
 == 场景② 首份通告丢失（丢帧占额度，第二份成功） ==
   配置: {"probe_start_s": 0.3, "probe_interval_s": 0.4, "probe_stop_s": 5.6, "switch_at_s": 2.0, "aging_s": 6.0, "garp_max": 2, "garp_interval_s": 0.5, "garp_start_offset_s": 0.0, "lose_first_garp": true}
-  已创建 drill_id=a0894be69e41，等待演练结束（约 6.6s）...
-  结束 status=completed 墙钟=6.6s 恢复=True 恢复耗时=0.7003s
+  已创建 drill_id=93ae28bd535e，等待演练结束（约 6.6s）...
+  结束 status=completed 墙钟=6.8s 恢复=True 恢复耗时=0.7005s
   [PASS] 演练正常结束
   [PASS] 无引擎异常事件
   [PASS] 结果回显配置一致
@@ -46,8 +46,8 @@
 
 == 场景③ 额度用尽后的老化（唯一 GARP 丢失，老化后泛洪恢复） ==
   配置: {"probe_start_s": 0.2, "probe_interval_s": 0.3, "probe_stop_s": 7.4, "switch_at_s": 1.5, "aging_s": 2.0, "garp_max": 1, "garp_interval_s": 0.5, "garp_start_offset_s": 0.0, "lose_first_garp": true}
-  已创建 drill_id=11413d143cf3，等待演练结束（约 8.4s）...
-  结束 status=completed 墙钟=8.6s 恢复=True 恢复耗时=1.9999s
+  已创建 drill_id=c44f6155d799，等待演练结束（约 8.4s）...
+  结束 status=completed 墙钟=8.6s 恢复=True 恢复耗时=2.0009s
   [PASS] 演练正常结束
   [PASS] 无引擎异常事件
   [PASS] 结果回显配置一致
@@ -65,7 +65,7 @@
 
 == 场景④ 始终无应答（无 GARP、老化未到，报尚未恢复） ==
   配置: {"probe_start_s": 0.2, "probe_interval_s": 0.25, "probe_stop_s": 3.0, "switch_at_s": 1.0, "aging_s": 60.0, "garp_max": 0, "garp_interval_s": 0.5, "garp_start_offset_s": 0.0, "lose_first_garp": false}
-  已创建 drill_id=fb3c34846f03，等待演练结束（约 4.0s）...
+  已创建 drill_id=68ecfb5cae62，等待演练结束（约 4.0s）...
   结束 status=completed 墙钟=4.1s 恢复=False 恢复耗时=Nones
   [PASS] 演练正常结束
   [PASS] 无引擎异常事件
