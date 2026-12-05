@@ -1,0 +1,10 @@
+.git
+.gitignore
+.venv/
+__pycache__/
+**/__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+*.log
+selftest_output*.txt

@@ -1,0 +1,84 @@
+==============================================================================
+虚拟网关换机断时长演练 · 自测
+模式: HTTP http://127.0.0.1:8000
+==============================================================================
+== 服务可达性 ==
+  GET /health -> 200 {'status': 'ok', 'service': 'vgw-switch-drill', 'version': '1.0.0'}
+  GET /docs  -> 200 bytes=790 swagger_ui=True
+  GET /openapi.json 包含 /api/drills 与 /api/drills/{drill_id} ✓
+
+== 场景① 正常换机（首份 GARP 正常到达） ==
+  配置: {"probe_start_s": 0.3, "probe_interval_s": 0.4, "probe_stop_s": 5.6, "switch_at_s": 2.0, "aging_s": 6.0, "garp_max": 3, "garp_interval_s": 0.5, "garp_start_offset_s": 0.0, "lose_first_garp": false}
+  已创建 drill_id=0dc1a9e19918，等待演练结束（约 6.6s）...
+  结束 status=completed 墙钟=6.8s 恢复=True 恢复耗时=0.301s
+  [PASS] 演练正常结束
+  [PASS] 无引擎异常事件
+  [PASS] 结果回显配置一致
+  [PASS] 正常换机后应恢复
+  [PASS] 恢复探测应为切换后首条探测 #6(t=2.3s)
+  [PASS] 恢复时长约 0.3s（首份 GARP 立即学习，下一个探测点到达）
+  [PASS] 切换后首条探测时刻 ≈2.3s
+  [PASS] GARP 实发3/到达3/丢失0
+  [PASS] 恢复前无丢失探测（#6 即首条切换后探测）
+  [PASS] 切换后共 9 个探测点(2.3~5.5)
+  [PASS] 演练结束时切换后探测全部有应答
+  [PASS] #6 经交换机精确转发到新机 P2 并应答
+  [PASS] 事件流含 VMAC 从 P1 迁移到 P2 的 mac_moved
+  [PASS] 存在 recovery_detected 事件
+
+== 场景② 首份通告丢失（丢帧占额度，第二份成功） ==
+  配置: {"probe_start_s": 0.3, "probe_interval_s": 0.4, "probe_stop_s": 5.6, "switch_at_s": 2.0, "aging_s": 6.0, "garp_max": 2, "garp_interval_s": 0.5, "garp_start_offset_s": 0.0, "lose_first_garp": true}
+  已创建 drill_id=a0894be69e41，等待演练结束（约 6.6s）...
+  结束 status=completed 墙钟=6.6s 恢复=True 恢复耗时=0.7003s
+  [PASS] 演练正常结束
+  [PASS] 无引擎异常事件
+  [PASS] 结果回显配置一致
+  [PASS] 首份丢失、第二份到达后应恢复
+  [PASS] 恢复探测应为 #7(t=2.7s，第二份 GARP 于2.5s 到达)
+  [PASS] 恢复时长约 0.7s（等待第二份 GARP + 下一个探测点）
+  [PASS] GARP 实发2（含丢失1）/到达1，丢失占额度
+  [PASS] 恢复前恰有 1 个丢失探测 #6(2.3s 仍走旧 P1)
+  [PASS] 结束时仅 #6 无应答
+  [PASS] 事件流含首份 GARP 链路丢失事件
+  [PASS] #6 仍按旧表项转发到已静默的 P1，无应答（丢失）
+  [PASS] #7 经更新后的表项转发到 P2 新机并应答
+  [PASS] 第二份 GARP 触发 VMAC P1→P2 迁移
+
+== 场景③ 额度用尽后的老化（唯一 GARP 丢失，老化后泛洪恢复） ==
+  配置: {"probe_start_s": 0.2, "probe_interval_s": 0.3, "probe_stop_s": 7.4, "switch_at_s": 1.5, "aging_s": 2.0, "garp_max": 1, "garp_interval_s": 0.5, "garp_start_offset_s": 0.0, "lose_first_garp": true}
+  已创建 drill_id=11413d143cf3，等待演练结束（约 8.4s）...
+  结束 status=completed 墙钟=8.6s 恢复=True 恢复耗时=1.9999s
+  [PASS] 演练正常结束
+  [PASS] 无引擎异常事件
+  [PASS] 结果回显配置一致
+  [PASS] 额度用尽且无 GARP 成功时，老化+泛洪后仍应恢复
+  [PASS] 恢复探测应为 #12(t=3.5s，老化后首个网格探测)
+  [PASS] 恢复时长≈老化时间(2s)量级：切换1.5s + 旧表项约3.4s老化 + 探测网格
+  [PASS] 唯一一份 GARP 丢失、额度(1)用尽、零到达
+  [PASS] 恢复前 #6~#11 共 6 个探测被送往旧 P1 而丢失
+  [PASS] 结束时恰有这 6 个探测无应答
+  [PASS] 事件流含 VMAC 表项老化事件（reaper 或查表老化）
+  [PASS] 事件流含 VMAC 未知单播泛洪事件
+  [PASS] 泛洪探测得到新机应答后，交换机在 P2 重新学到 VMAC
+  [PASS] #11(t=3.2s) 老化前仍转发旧 P1，丢失
+  [PASS] #12(t=3.5s) 表项已老化，走未知单播泛洪到达新机并拿到应答
+
+== 场景④ 始终无应答（无 GARP、老化未到，报尚未恢复） ==
+  配置: {"probe_start_s": 0.2, "probe_interval_s": 0.25, "probe_stop_s": 3.0, "switch_at_s": 1.0, "aging_s": 60.0, "garp_max": 0, "garp_interval_s": 0.5, "garp_start_offset_s": 0.0, "lose_first_garp": false}
+  已创建 drill_id=fb3c34846f03，等待演练结束（约 4.0s）...
+  结束 status=completed 墙钟=4.1s 恢复=False 恢复耗时=Nones
+  [PASS] 演练正常结束
+  [PASS] 无引擎异常事件
+  [PASS] 结果回显配置一致
+  [PASS] 无通告且老化未到：必须判定未恢复
+  [PASS] 恢复时长/序号/首个应答时刻均为 null
+  [PASS] 结论报文明确包含“尚未恢复”
+  [PASS] garp_max=0 时不发任何通告
+  [PASS] 切换后共 8 个探测
+  [PASS] 8 个切换后探测全部丢失并计入丢失数
+  [PASS] 所有切换后探测均被送往旧 P1 且无应答
+  [PASS] 不应出现 recovery_detected 事件
+
+==============================================================================
+汇总: 场景 4 个，断言 52 条，通过 52 条，失败 0 条
+自测结果: ✅ 全部通过

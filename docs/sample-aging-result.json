@@ -1,0 +1,371 @@
+{
+  "drill_id": "11413d143cf3",
+  "status": "completed",
+  "recovered": true,
+  "message": "已恢复：切换后第 12 号探测收到首个实收应答，距切换 2.000 秒",
+  "switch_actual_at_s": 1.501,
+  "first_post_switch_probe_at_s": 1.7001,
+  "first_reply_at_s": 3.5009,
+  "recovery_probe_seq": 12,
+  "recovery_seconds_from_switch": 1.9999,
+  "recovery_seconds_from_first_probe": 1.8008,
+  "probes_total": 25,
+  "probes_after_switch": 20,
+  "probes_answered_after_switch": 14,
+  "lost_probes_before_recovery": 6,
+  "probes_unanswered_after_switch": 6,
+  "garp_quota": 1,
+  "garp_sent": 1,
+  "garp_delivered": 0,
+  "garp_lost": 1,
+  "mac_table": [
+    {
+      "mac": "02:00:00:00:00:01",
+      "port_id": "p2_new",
+      "port_label": "P2-新机侧",
+      "age_s": 30.9659,
+      "learn_count": 14
+    },
+    {
+      "mac": "02:10:00:00:00:0a",
+      "port_id": "p0_host",
+      "port_label": "P0-主机侧",
+      "age_s": 30.9661,
+      "learn_count": 25
+    }
+  ],
+  "key_events": [
+    {
+      "t_s": 0.023,
+      "level": "info",
+      "event": "mac_learned",
+      "detail": {
+        "mac": "02:00:00:00:00:01",
+        "port_id": "p1_old",
+        "port_label": "P1-旧机侧",
+        "ethertype": "0x0806",
+        "is_virtual_mac": true
+      }
+    },
+    {
+      "t_s": 0.201,
+      "level": "info",
+      "event": "mac_learned",
+      "detail": {
+        "mac": "02:10:00:00:00:0a",
+        "port_id": "p0_host",
+        "port_label": "P0-主机侧",
+        "ethertype": "0x0800",
+        "is_virtual_mac": false
+      }
+    },
+    {
+      "t_s": 1.501,
+      "level": "warning",
+      "event": "switchover",
+      "detail": {
+        "configured_at_s": 1.5,
+        "actual_at_s": 1.501,
+        "old_role": "旧路由器停止转发（对收到的帧不再应答）",
+        "new_role": "新路由器以同一虚拟 MAC/IP 接管",
+        "note": "交换机不会因旧机静默而清表：VMAC 仍指向 P1，直到新机 GARP 重新学习或表项老化"
+      }
+    },
+    {
+      "t_s": 1.501,
+      "level": "info",
+      "event": "garp_emitted",
+      "detail": {
+        "index": 1,
+        "sent_total": 1,
+        "quota": 1,
+        "frame_len": 42,
+        "by": "new"
+      }
+    },
+    {
+      "t_s": 1.501,
+      "level": "warning",
+      "event": "garp_lost_before_switch",
+      "detail": {
+        "index": 1,
+        "lost_total": 1,
+        "sent_total": 1,
+        "quota": 1,
+        "reason": "模拟首份通告在到达交换机前丢失；丢帧同样计入实发数并占用额度"
+      }
+    },
+    {
+      "t_s": 3.427,
+      "level": "info",
+      "event": "mac_aged",
+      "detail": {
+        "mac": "02:00:00:00:00:01",
+        "port_id": "p1_old",
+        "port_label": "P1-旧机侧",
+        "age_s": 2.0259,
+        "aging_s": 2.0,
+        "is_virtual_mac": true,
+        "effect": "表项已删除；后续发往该 MAC 的单播将按未知单播泛洪"
+      }
+    },
+    {
+      "t_s": 3.5008,
+      "level": "warning",
+      "event": "switch_flood_unknown",
+      "detail": {
+        "dst_mac": "02:00:00:00:00:01",
+        "ingress": "p0_host",
+        "egress_ports": [
+          "p1_old",
+          "p2_new"
+        ],
+        "reason": "MAC 表无表项或表项已老化，未知单播泛洪",
+        "reaches_new": true
+      }
+    },
+    {
+      "t_s": 3.5009,
+      "level": "info",
+      "event": "mac_learned",
+      "detail": {
+        "mac": "02:00:00:00:00:01",
+        "port_id": "p2_new",
+        "port_label": "P2-新机侧",
+        "ethertype": "0x0800",
+        "is_virtual_mac": true
+      }
+    },
+    {
+      "t_s": 3.5009,
+      "level": "success",
+      "event": "recovery_detected",
+      "detail": {
+        "recovery_seq": 12,
+        "first_reply_at_s": 3.5009,
+        "switch_actual_at_s": 1.501,
+        "recovery_seconds_from_switch": 1.9999,
+        "recovery_seconds_from_first_probe": 1.8008,
+        "lost_probes_before_recovery": 6,
+        "switch_path": "flood_unknown_unicast",
+        "message": "收到切换后首个匹配应答，虚拟网关业务恢复"
+      }
+    },
+    {
+      "t_s": 8.3994,
+      "level": "info",
+      "event": "drill_completed",
+      "detail": {
+        "recovered": true,
+        "recovery_seconds_from_switch": 1.9999,
+        "probes_total": 25,
+        "probes_after_switch": 20,
+        "probes_answered_after_switch": 14,
+        "probes_unanswered_after_switch": 6,
+        "message": "已恢复：切换后第 12 号探测收到首个实收应答，距切换 2.000 秒"
+      }
+    }
+  ],
+  "probe_path_trace": [
+    {
+      "seq": 1,
+      "sent_at_s": 0.2007,
+      "post_switch": false,
+      "switch_path": "forward:p1_old",
+      "reply_at_s": 0.2012,
+      "answered": true
+    },
+    {
+      "seq": 2,
+      "sent_at_s": 0.5,
+      "post_switch": false,
+      "switch_path": "forward:p1_old",
+      "reply_at_s": 0.5003,
+      "answered": true
+    },
+    {
+      "seq": 3,
+      "sent_at_s": 0.8002,
+      "post_switch": false,
+      "switch_path": "forward:p1_old",
+      "reply_at_s": 0.8008,
+      "answered": true
+    },
+    {
+      "seq": 4,
+      "sent_at_s": 1.101,
+      "post_switch": false,
+      "switch_path": "forward:p1_old",
+      "reply_at_s": 1.1015,
+      "answered": true
+    },
+    {
+      "seq": 5,
+      "sent_at_s": 1.4006,
+      "post_switch": false,
+      "switch_path": "forward:p1_old",
+      "reply_at_s": 1.4011,
+      "answered": true
+    },
+    {
+      "seq": 6,
+      "sent_at_s": 1.7001,
+      "post_switch": true,
+      "switch_path": "forward:p1_old",
+      "reply_at_s": null,
+      "answered": false
+    },
+    {
+      "seq": 7,
+      "sent_at_s": 2.0007,
+      "post_switch": true,
+      "switch_path": "forward:p1_old",
+      "reply_at_s": null,
+      "answered": false
+    },
+    {
+      "seq": 8,
+      "sent_at_s": 2.2994,
+      "post_switch": true,
+      "switch_path": "forward:p1_old",
+      "reply_at_s": null,
+      "answered": false
+    },
+    {
+      "seq": 9,
+      "sent_at_s": 2.6008,
+      "post_switch": true,
+      "switch_path": "forward:p1_old",
+      "reply_at_s": null,
+      "answered": false
+    },
+    {
+      "seq": 10,
+      "sent_at_s": 2.9001,
+      "post_switch": true,
+      "switch_path": "forward:p1_old",
+      "reply_at_s": null,
+      "answered": false
+    },
+    {
+      "seq": 11,
+      "sent_at_s": 3.2012,
+      "post_switch": true,
+      "switch_path": "forward:p1_old",
+      "reply_at_s": null,
+      "answered": false
+    },
+    {
+      "seq": 12,
+      "sent_at_s": 3.5004,
+      "post_switch": true,
+      "switch_path": "flood_unknown_unicast",
+      "reply_at_s": 3.5009,
+      "answered": true
+    },
+    {
+      "seq": 13,
+      "sent_at_s": 3.7994,
+      "post_switch": true,
+      "switch_path": "forward:p2_new",
+      "reply_at_s": 3.8003,
+      "answered": true
+    },
+    {
+      "seq": 14,
+      "sent_at_s": 4.0998,
+      "post_switch": true,
+      "switch_path": "forward:p2_new",
+      "reply_at_s": 4.1002,
+      "answered": true
+    },
+    {
+      "seq": 15,
+      "sent_at_s": 4.3994,
+      "post_switch": true,
+      "switch_path": "forward:p2_new",
+      "reply_at_s": 4.3998,
+      "answered": true
+    },
+    {
+      "seq": 16,
+      "sent_at_s": 4.7001,
+      "post_switch": true,
+      "switch_path": "forward:p2_new",
+      "reply_at_s": 4.7004,
+      "answered": true
+    },
+    {
+      "seq": 17,
+      "sent_at_s": 5.0005,
+      "post_switch": true,
+      "switch_path": "forward:p2_new",
+      "reply_at_s": 5.0008,
+      "answered": true
+    },
+    {
+      "seq": 18,
+      "sent_at_s": 5.2996,
+      "post_switch": true,
+      "switch_path": "forward:p2_new",
+      "reply_at_s": 5.2999,
+      "answered": true
+    },
+    {
+      "seq": 19,
+      "sent_at_s": 5.5992,
+      "post_switch": true,
+      "switch_path": "forward:p2_new",
+      "reply_at_s": 5.5996,
+      "answered": true
+    },
+    {
+      "seq": 20,
+      "sent_at_s": 5.9005,
+      "post_switch": true,
+      "switch_path": "forward:p2_new",
+      "reply_at_s": 5.9008,
+      "answered": true
+    },
+    {
+      "seq": 21,
+      "sent_at_s": 6.1995,
+      "post_switch": true,
+      "switch_path": "forward:p2_new",
+      "reply_at_s": 6.1999,
+      "answered": true
+    },
+    {
+      "seq": 22,
+      "sent_at_s": 6.5,
+      "post_switch": true,
+      "switch_path": "forward:p2_new",
+      "reply_at_s": 6.5003,
+      "answered": true
+    },
+    {
+      "seq": 23,
+      "sent_at_s": 6.8008,
+      "post_switch": true,
+      "switch_path": "forward:p2_new",
+      "reply_at_s": 6.8011,
+      "answered": true
+    },
+    {
+      "seq": 24,
+      "sent_at_s": 7.0992,
+      "post_switch": true,
+      "switch_path": "forward:p2_new",
+      "reply_at_s": 7.0997,
+      "answered": true
+    },
+    {
+      "seq": 25,
+      "sent_at_s": 7.4006,
+      "post_switch": true,
+      "switch_path": "forward:p2_new",
+      "reply_at_s": 7.401,
+      "answered": true
+    }
+  ]
+}
